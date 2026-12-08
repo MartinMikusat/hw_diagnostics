@@ -1,7 +1,7 @@
 package hw_diagnostics
 
 import "core:strings"
-import coretext "ui_framework:coretext"
+import CF "core:sys/darwin/CoreFoundation"
 
 FONT_NAME :: "IosevkaFileManager-Regular"
 // Iosevka Regular, embedded so the app needs no installed face. The full-coverage
@@ -16,7 +16,6 @@ font_registered: bool
 foreign import font_cf "system:CoreFoundation.framework"
 foreign font_cf {
 	CFDataCreate :: proc "c" (allocator: rawptr, bytes: rawptr, length: int) -> rawptr ---
-	CFStringCreateWithCString :: proc "c" (allocator: rawptr, value: cstring, encoding: u32) -> rawptr ---
 	CFStringCompare :: proc "c" (self, other: rawptr, options: u64) -> i64 ---
 }
 
@@ -41,7 +40,7 @@ font_register :: proc() -> bool {
 	if font_registered {return true}
 	data := CFDataCreate(nil, raw_data(FONT_DATA), len(FONT_DATA))
 	if data == nil {return false}
-	defer coretext.CFRelease(data)
+	defer CF.Release(cast(CF.TypeRef)data)
 	provider := CGDataProviderCreateWithCFData(data)
 	if provider == nil {return false}
 	defer CGDataProviderRelease(provider)
@@ -50,7 +49,7 @@ font_register :: proc() -> bool {
 	defer CGFontRelease(font)
 	error: rawptr
 	font_registered = CTFontManagerRegisterGraphicsFont(font, &error)
-	if error != nil {coretext.CFRelease(error)}
+	if error != nil {CF.Release(cast(CF.TypeRef)error)}
 	return font_registered
 }
 
@@ -58,14 +57,14 @@ font_register :: proc() -> bool {
 // face. A wrong PostScript name would otherwise fall back to a substitute
 // silently, which is the one failure the renderer cannot see.
 font_resolves :: proc() -> bool {
-	name := CFStringCreateWithCString(nil, strings.clone_to_cstring(FONT_NAME, context.temp_allocator), CF_UTF8)
+	name := rawptr(CF.StringCreateWithCString(nil, strings.clone_to_cstring(FONT_NAME, context.temp_allocator), CF.StringEncoding(CF_UTF8)))
 	if name == nil {return false}
-	defer coretext.CFRelease(name)
+	defer CF.Release(cast(CF.TypeRef)name)
 	font := CTFontCreateWithName(name, 12, nil)
 	if font == nil {return false}
-	defer coretext.CFRelease(font)
+	defer CF.Release(cast(CF.TypeRef)font)
 	actual := CTFontCopyPostScriptName(font)
 	if actual == nil {return false}
-	defer coretext.CFRelease(actual)
+	defer CF.Release(cast(CF.TypeRef)actual)
 	return CFStringCompare(actual, name, 0) == 0
 }

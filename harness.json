@@ -2,7 +2,7 @@
   "package": ".",
   "collections": {
     "devlog": "../odin_libraries/hw_odin_devlog",
-    "ui_framework": "../odin_libraries/hw_odin_ui_framework",
+    "hw_interface": "../hw_interface/hw_interface",
     "native_update": "../odin_libraries/hw_odin_native_update",
     "diagnostics": "../odin_libraries/hw_odin_diagnostics"
   },

@@ -6,8 +6,13 @@ ODIN_LIBS=$(CDPATH= cd -- "$ROOT/../odin_libraries" && pwd)
 BUILD="$ROOT/build"
 mkdir -p "$BUILD"
 python3 "$ROOT/scripts/check_dependencies.py" "${1:-debug}"
-# The app embeds this precompiled shader library (shaders.odin).
-sh "$ODIN_LIBS/hw_odin_ui_framework/scripts/build-metallib.sh" "$BUILD/ui.metallib"
+# Embed the precompiled hw_interface shader library (shaders.odin).
+UI_METAL="$ROOT/../hw_interface/hw_interface/ui.metal"
+if [ ! -s "$BUILD/ui.metallib" ] || [ "$UI_METAL" -nt "$BUILD/ui.metallib" ]; then
+  xcrun -sdk macosx metal -c "$UI_METAL" -o "$BUILD/ui.air"
+  xcrun -sdk macosx metallib "$BUILD/ui.air" -o "$BUILD/ui.metallib"
+  rm -f "$BUILD/ui.air"
+fi
 cd "$BUILD"
 
 MODE=${1:-debug}
@@ -41,7 +46,7 @@ esac
 # shellcheck disable=SC2086
 hw-odin build "$ROOT" -vet \
   -collection:devlog="$ODIN_LIBS/hw_odin_devlog" \
-  -collection:ui_framework="$ODIN_LIBS/hw_odin_ui_framework" \
+  -collection:hw_interface="$ROOT/../hw_interface/hw_interface" \
   -collection:native_update="$ODIN_LIBS/hw_odin_native_update" \
   -collection:diagnostics="$ODIN_LIBS/hw_odin_diagnostics" \
   -extra-linker-flags:"$ASAN_LINKER_FLAGS -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics" \

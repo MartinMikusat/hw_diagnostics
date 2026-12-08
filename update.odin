@@ -111,7 +111,7 @@ update_wait :: proc(duration: time.Duration) {
 update_notify :: proc() {
 	pool := NS.scoped_autoreleasepool()
 	_ = pool
-	intrinsics.objc_send(nil, host.delegate, "performSelectorOnMainThread:withObject:waitUntilDone:", NS.sel_registerName("diagnosticsUpdateReady:"), NS.id(nil), NS.BOOL(false))
+	intrinsics.objc_send(nil, host.delegate, "performSelectorOnMainThread:withObject:waitUntilDone:", intrinsics.objc_find_selector("diagnosticsUpdateReady:"), NS.id(nil), NS.BOOL(false))
 }
 
 update_worker :: proc(_: ^thread.Thread) {

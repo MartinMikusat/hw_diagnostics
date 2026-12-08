@@ -5,25 +5,19 @@
       "name": "hw_odin_devlog",
       "path": "../odin_libraries/hw_odin_devlog",
       "url": "https://github.com/MartinMikusat/hw_odin_devlog.git",
-      "revision": "58da74b1830712bfad7057d6c1401bbe423e3a63"
-    },
-    {
-      "name": "hw_odin_ui_framework",
-      "path": "../odin_libraries/hw_odin_ui_framework",
-      "url": "https://github.com/MartinMikusat/hw_odin_ui_framework.git",
-      "revision": "88818cbac68d61bcc2afeee42c59abf0104fa1c6"
+      "revision": "a7d58a04b435224c3849180b3c21efa7ea4cd09a"
     },
     {
       "name": "hw_odin_native_update",
       "path": "../odin_libraries/hw_odin_native_update",
       "url": "https://github.com/MartinMikusat/hw_odin_native_update.git",
-      "revision": "009bc99def05b180d13b71a083a21d7557847765"
+      "revision": "ea0aaad802a8864cd3eae05e6bc6485b66422916"
     },
     {
       "name": "hw_odin_diagnostics",
       "path": "../odin_libraries/hw_odin_diagnostics",
       "url": "https://github.com/MartinMikusat/hw_odin_diagnostics.git",
-      "revision": "7e64f876237f965bfa86d5a2b2be30134bd0338f"
+      "revision": "cb903e6187bd315385e4e1c0df46cb7c49d072a7"
     }
   ]
 }

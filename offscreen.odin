@@ -8,10 +8,8 @@ import "core:time"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import devlog "devlog:."
-import coretext "ui_framework:coretext"
-import draw "ui_framework:draw"
-import metal "ui_framework:metal"
 import diag "diagnostics:."
+import "hw_interface:."
 
 write_ppm :: proc(path: string, pixels: []u8, width, height: int) -> bool {
 	file, create_error := os.create(path)
@@ -75,16 +73,16 @@ run_offscreen :: proc(arguments: []string) -> bool {
 	queue := device->newCommandQueue()
 	if queue == nil {return false}
 
-	text: coretext.Context
-	coretext.context_init(&text)
-	defer coretext.context_destroy(&text)
-	list: draw.List
-	draw.list_init(&list, pixel_ratio = scale)
-	defer draw.list_destroy(&list)
-	renderer: metal.Renderer
-	if !metal.renderer_init(&renderer, rawptr(device), pixel_format = uint(MTL.PixelFormat.BGRA8Unorm), metallib_data = UI_METALLIB) {return false}
-	defer metal.renderer_destroy(&renderer)
-	register_mono_font(&text)
+	register_mono_font()
+
+	renderer := new(hw_interface.Renderer, context.allocator)
+	defer free(renderer)
+	if !hw_interface.renderer_init(renderer, device, .BGRA8Unorm, UI_METALLIB) {return false}
+	defer hw_interface.renderer_destroy(renderer)
+
+	scene := new(hw_interface.Scene, context.allocator)
+	defer free(scene)
+	scene.theme = diagnostics_theme()
 
 	settings := settings_defaults()
 	_ = settings_load(settings_path(context.temp_allocator), &settings)
@@ -97,38 +95,42 @@ run_offscreen :: proc(arguments: []string) -> bool {
 
 	pixel_width := int(f32(width)*scale)
 	pixel_height := int(f32(height)*scale)
-	descriptor := metal.msg_id_u_u_u_bool(
-		metal.objc_getClass("MTLTextureDescriptor"),
-		metal.sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
-		80,
-		uint(pixel_width),
-		uint(pixel_height),
-		false,
-	)
-	target := metal.msg_id_id(device, metal.sel_registerName("newTextureWithDescriptor:"), descriptor)
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(pixel_width), NS.UInteger(pixel_height), false)
+	desc->setUsage({.RenderTarget})
+	desc->setStorageMode(.Shared)
+	target := device->newTextureWithDescriptor(desc)
 	if target == nil {return false}
-	defer metal.release(target)
+	defer target->release()
 
 	state := View_State{settings = settings, settings_open = settings_open, apps = apps, selected = len(apps) > 0 ? 0 : -1, hot = {control = -1, row = -1}}
 	metrics := View_Metrics{width = f32(width), height = f32(height), row_height = row_height}
 	for _ in 0 ..< 2 {
-		metal.begin_texture_frame(&renderer)
-		coretext.begin_frame(&text, scale, metal.atlas_io(&renderer))
-		metrics.char_advance = measure_char_advance(&text, size)
-		draw.list_reset(&list)
-		view_draw(&list, &text, metrics, state, size)
-		coretext.flush(&text)
+		hw_interface.begin_frame(scene, {f32(width), f32(height)}, COLOR_BACKGROUND)
+		metrics.char_advance = measure_char_advance(scene, size)
+		view_draw(scene, metrics, state, size)
+		_ = hw_interface.end_frame(scene)
 		command_buffer := queue->commandBuffer()
-		if !metal.encode_to_drawable(&renderer, rawptr(command_buffer), rawptr(target), &list, {f32(width), f32(height)}, scale, COLOR_BACKGROUND) {return false}
-		metal.msg_void(rawptr(command_buffer), metal.sel_registerName("commit"))
-		metal.msg_void(rawptr(command_buffer), metal.sel_registerName("waitUntilCompleted"))
+		if command_buffer == nil {return false}
+		pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+		color_attachment := pass->colorAttachments()->object(0)
+		color_attachment->setTexture(target)
+		color_attachment->setLoadAction(.Clear)
+		color_attachment->setStoreAction(.Store)
+		color_attachment->setClearColor({f64(COLOR_BACKGROUND.r), f64(COLOR_BACKGROUND.g), f64(COLOR_BACKGROUND.b), f64(COLOR_BACKGROUND.a)})
+		encoder := command_buffer->renderCommandEncoderWithDescriptor(pass)
+		if encoder == nil {return false}
+		ok := hw_interface.encode(renderer, scene, encoder, scale, target_pixels = {uint(pixel_width), uint(pixel_height)})
+		encoder->endEncoding()
+		command_buffer->commit()
+		command_buffer->waitUntilCompleted()
+		if !ok {return false}
 		free_all(context.temp_allocator)
 	}
 
 	pixels := make([]u8, pixel_width*pixel_height*4, context.allocator)
 	defer delete(pixels)
-	region := metal.MTL_Region{size = metal.MTL_Size{uint(pixel_width), uint(pixel_height), 1}}
-	metal.msg_void_get_bytes(target, metal.sel_registerName("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), raw_data(pixels), uint(pixel_width*4), region, 0)
+	region := MTL.Region{origin = {0, 0, 0}, size = {NS.UInteger(pixel_width), NS.UInteger(pixel_height), 1}}
+	target->getBytes(raw_data(pixels), NS.UInteger(pixel_width*4), region, 0)
 	if !write_ppm(path, pixels, pixel_width, pixel_height) {return false}
 	devlog.sample_since(devlog.global(), {feature = "app", operation = "render_offscreen"}, started)
 	fmt.printf("wrote %s (%dx%d, scale %.1f)\n", path, width, height, scale)

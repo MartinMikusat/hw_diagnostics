@@ -4,23 +4,21 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "core:math"
 import NS "core:sys/darwin/Foundation"
+import AK "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 import QC "vendor:darwin/QuartzCore"
 import devlog "devlog:."
-import coretext "ui_framework:coretext"
-import draw "ui_framework:draw"
-import macos "ui_framework:macos"
-import metal "ui_framework:metal"
-import ui "ui_framework:core"
 import diag "diagnostics:."
+import "hw_interface:."
 
 WINDOW_WIDTH :: NS.Float(720)
 WINDOW_HEIGHT :: NS.Float(480)
 WINDOW_MIN_WIDTH :: NS.Float(460)
 WINDOW_MIN_HEIGHT :: NS.Float(280)
-WINDOW_STYLE :: NS.WindowStyleMask{.Closable, .Miniaturizable, .Resizable}
-MINIMIZE_STYLE :: NS.WindowStyleMask{.Titled, .Closable, .Miniaturizable, .Resizable}
+WINDOW_STYLE :: AK.WindowStyleMask{.Closable, .Miniaturizable, .Resizable}
+MINIMIZE_STYLE :: AK.WindowStyleMask{.Titled, .Closable, .Miniaturizable, .Resizable}
 
 CONTROL_MINIMIZE :: 0
 CONTROL_ZOOM :: 1
@@ -30,19 +28,18 @@ MESSAGE_MAX :: 96
 APP_PREFIX :: "com.halwayland."
 
 Host :: struct {
-	app:            ^NS.Application,
+	app:            ^AK.Application,
 	delegate:       ^NS.Object,
 	delegate_class: NS.Class,
 	view_class:     NS.Class,
-	window:         ^NS.Window,
-	view:           ^NS.View,
+	window:         ^AK.Window,
+	view:           ^AK.View,
 	device:         ^MTL.Device,
 	queue:          ^MTL.CommandQueue,
 	layer:          ^QC.MetalLayer,
-	display_link:   macos.Display_Link,
-	text:           coretext.Context,
-	renderer:       metal.Renderer,
-	list:           draw.List,
+	display_link:   hw_interface.Display_Link,
+	renderer:       hw_interface.Renderer,
+	scene:          hw_interface.Scene,
 	settings:       Settings,
 	font_size:      f32,
 	row_height:     f32,
@@ -66,16 +63,14 @@ Host :: struct {
 
 host: Host
 
-register_mono_font :: proc(text: ^coretext.Context) {
+register_mono_font :: proc() {
 	assert(font_register(), "embedded Iosevka must register; no silent substitute")
 	assert(font_resolves(), "FONT_NAME must resolve to the embedded face; a wrong PostScript name falls back silently")
-	coretext.register_font(text, FONT_MONO, FONT_NAME)
 }
 
-measure_char_advance :: proc(text: ^coretext.Context, font_size: f32) -> f32 {
-	run := coretext.shape(text, FONT_MONO, "MMMMMMMMMM", font_size, text_tracking, 0, false)
-	if run == nil {return font_size*0.6}
-	return run.metrics.width/10
+measure_char_advance :: proc(scene: ^hw_interface.Scene, font_size: f32) -> f32 {
+	advance := hw_interface.label_advance(scene, "MMMMMMMMMM", font_size, .Mono).? or_else font_size*0.6*10
+	return advance/10
 }
 
 host_message :: proc(text: string, error: bool) {
@@ -92,23 +87,33 @@ host_failure :: proc(reason: string, severity := devlog.Severity.Error) {
 	})
 }
 
+foreign import host_objc "system:objc"
+@(private = "file")
+foreign host_objc {
+	objc_allocateClassPair :: proc "c" (superclass: NS.Class, name: cstring, extra_bytes: uint) -> NS.Class ---
+	objc_registerClassPair :: proc "c" (cls: NS.Class) ---
+	class_addMethod :: proc "c" (cls: NS.Class, name: NS.SEL, imp: rawptr, types: cstring) -> bool ---
+	class_createInstance :: proc "c" (cls: NS.Class, extra_bytes: uint) -> NS.id ---
+	sel_registerName :: proc "c" (name: cstring) -> NS.SEL ---
+}
+
 host_add_method :: proc(class: NS.Class, name: cstring, imp: rawptr, types: cstring) -> bool {
-	return bool(NS.class_addMethod(class, NS.sel_registerName(name), auto_cast imp, types))
+	return class_addMethod(class, sel_registerName(name), imp, types)
 }
 
 host_window_key :: proc "c" (self: NS.id, cmd: NS.SEL) -> bool {return true}
 
 host_window_class :: proc() -> NS.Class {
-	class := NS.objc_allocateClassPair(intrinsics.objc_find_class("NSWindow"), "DiagnosticsWindow", 0)
+	class := objc_allocateClassPair(intrinsics.objc_find_class("NSWindow"), "DiagnosticsWindow", 0)
 	if class == nil {return nil}
 	if !host_add_method(class, "canBecomeKeyWindow", rawptr(host_window_key), "B@:") {return nil}
 	if !host_add_method(class, "canBecomeMainWindow", rawptr(host_window_key), "B@:") {return nil}
-	NS.objc_registerClassPair(class)
+	objc_registerClassPair(class)
 	return class
 }
 
 host_register_classes :: proc() -> (delegate_class, view_class: NS.Class, ok: bool) {
-	delegate_class = NS.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "DiagnosticsDelegate", 0)
+	delegate_class = objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), "DiagnosticsDelegate", 0)
 	if delegate_class == nil {return nil, nil, false}
 	if !host_add_method(delegate_class, "diagnosticsFrame:", rawptr(host_on_frame), "v@:@") {return nil, nil, false}
 	if !host_add_method(delegate_class, "applicationShouldTerminateAfterLastWindowClosed:", rawptr(host_should_terminate), "B@:@") {return nil, nil, false}
@@ -120,22 +125,21 @@ host_register_classes :: proc() -> (delegate_class, view_class: NS.Class, ok: bo
 	if !host_add_method(delegate_class, "windowDidResize:", rawptr(host_surface_changed), "v@:@") {return nil, nil, false}
 	if !host_add_method(delegate_class, "windowDidChangeBackingProperties:", rawptr(host_surface_changed), "v@:@") {return nil, nil, false}
 	if !host_add_method(delegate_class, "windowDidChangeScreen:", rawptr(host_surface_changed), "v@:@") {return nil, nil, false}
-	NS.objc_registerClassPair(delegate_class)
+	objc_registerClassPair(delegate_class)
 
-	view_class = NS.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "DiagnosticsView", 0)
+	view_class = objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "DiagnosticsView", 0)
 	if view_class == nil {return delegate_class, nil, false}
 	if !host_add_method(view_class, "acceptsFirstResponder", rawptr(host_accepts_first), "B@:") {return delegate_class, view_class, false}
 	if !host_add_method(view_class, "mouseDown:", rawptr(host_mouse_down), "v@:@") {return delegate_class, view_class, false}
 	if !host_add_method(view_class, "mouseMoved:", rawptr(host_mouse_moved), "v@:@") {return delegate_class, view_class, false}
 	if !host_add_method(view_class, "keyDown:", rawptr(host_key_down), "v@:@") {return delegate_class, view_class, false}
-	NS.objc_registerClassPair(view_class)
+	objc_registerClassPair(view_class)
 	return delegate_class, view_class, true
 }
 
 host_initialize :: proc() -> bool {
-	coretext.context_init(&host.text)
-	draw.list_init(&host.list, pixel_ratio = 2)
-	register_mono_font(&host.text)
+	register_mono_font()
+	host.scene.theme = diagnostics_theme()
 
 	delegate_class, view_class, ok := host_register_classes()
 	if !ok {
@@ -145,12 +149,12 @@ host_initialize :: proc() -> bool {
 	}
 	host.delegate_class = delegate_class
 	host.view_class = view_class
-	delegate := NS.class_createInstance(delegate_class, 0)
-	host.delegate = NS.init((^NS.Object)(delegate))
+	delegate := class_createInstance(delegate_class, 0)
+	host.delegate = intrinsics.objc_send(^NS.Object, (^NS.Object)(delegate), "init")
 
-	host.app = NS.Application.sharedApplication()
+	host.app = AK.Application.sharedApplication()
 	host.app->setActivationPolicy(.Regular)
-	host.app->setDelegate((^NS.ApplicationDelegate)(host.delegate))
+	host.app->setDelegate((^AK.ApplicationDelegate)(host.delegate))
 
 	host.settings = settings_defaults()
 	_ = settings_load(settings_path(context.temp_allocator), &host.settings)
@@ -170,18 +174,18 @@ host_initialize :: proc() -> bool {
 		host_failure("window class could not be registered", .Critical)
 		return false
 	}
-	host.window = (^NS.Window)(NS.class_createInstance(window_class, 0))
-	host.window = host.window->initWithContentRect(frame, WINDOW_STYLE, .Buffered, false)
+	host.window = (^AK.Window)(class_createInstance(window_class, 0))
+	host.window = (^AK.Window)(host.window->initWithContentRect(frame, WINDOW_STYLE, .Buffered, false))
 	if host.window == nil {
 		host_failure("window could not be created", .Critical)
 		return false
 	}
 	host.window->setMinSize({WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT})
 	host.window->setAcceptsMouseMovedEvents(true)
-	host.window->setDelegate((^NS.WindowDelegate)(host.delegate))
+	host.window->setDelegate((^AK.WindowDelegate)(host.delegate))
 	if !restored {host.window->center()}
 
-	host.view = (^NS.View)(NS.class_createInstance(view_class, 0))
+	host.view = (^AK.View)(class_createInstance(view_class, 0))
 	host.view = host.view->initWithFrame({{0, 0}, frame.size})
 	host.window->setContentView(host.view)
 
@@ -196,18 +200,13 @@ host_initialize :: proc() -> bool {
 	host.layer->setPixelFormat(.BGRA8Unorm)
 	host.layer->setFramebufferOnly(true)
 	host.view->setWantsLayer(true)
-	host.view->setLayer((^NS.Layer)(host.layer))
+	host.view->setLayer(host.layer)
 
-	if !metal.renderer_init(
-		&host.renderer,
-		rawptr(host.device),
-		pixel_format = uint(MTL.PixelFormat.BGRA8Unorm),
-		metallib_data = UI_METALLIB,
-	) {
+	if !hw_interface.renderer_init(&host.renderer, host.device, .BGRA8Unorm, UI_METALLIB) {
 		host_failure("Metal renderer initialization failed", .Critical)
 		return false
 	}
-	if !macos.display_link_start(
+	if !hw_interface.display_link_start(
 		&host.display_link,
 		rawptr(host.view),
 		rawptr(host.delegate),
@@ -216,7 +215,7 @@ host_initialize :: proc() -> bool {
 		host_failure("the macOS 14 display link API is unavailable", .Critical)
 		return false
 	}
-	_ = host.window->makeFirstResponder((^NS.Responder)(host.view))
+	_ = host.window->makeFirstResponder((^AK.Responder)(host.view))
 
 	host.apps = diag.app_scan(APP_PREFIX)
 	update_start()
@@ -231,20 +230,19 @@ host_shutdown :: proc() {
 	if !host.initialized {return}
 	diag.app_info_destroy(host.apps)
 	host.apps = nil
-	macos.display_link_stop(&host.display_link)
-	metal.renderer_destroy(&host.renderer)
-	draw.list_destroy(&host.list)
-	coretext.context_destroy(&host.text)
-	if host.view != nil {NS.release(host.view)}
-	if host.window != nil {NS.release(host.window)}
-	if host.delegate != nil {NS.release(host.delegate)}
+	hw_interface.display_link_stop(&host.display_link)
+	hw_interface.renderer_destroy(&host.renderer)
+	hw_interface.scene_destroy(&host.scene)
+	if host.view != nil {intrinsics.objc_send(nil, host.view, "release")}
+	if host.window != nil {intrinsics.objc_send(nil, host.window, "release")}
+	if host.delegate != nil {intrinsics.objc_send(nil, host.delegate, "release")}
 	host = {}
 }
 
 host_request_frames :: proc(count: int) {
 	if !host.initialized {return}
 	host.frames_pending = max(host.frames_pending, count)
-	if host.display_link.paused {macos.display_link_set_paused(&host.display_link, false)}
+	if host.display_link.paused {hw_interface.display_link_set_paused(&host.display_link, false)}
 }
 
 host_capture_window_frame :: proc() {
@@ -296,28 +294,40 @@ host_render :: proc() {
 	if drawable == nil {return}
 	texture := drawable->texture()
 	command_buffer := host.queue->commandBuffer()
+	if command_buffer == nil {return}
 
-	metal.begin_texture_frame(&host.renderer)
-	coretext.begin_frame(&host.text, scale, metal.atlas_io(&host.renderer))
-	draw.list_reset(&host.list)
-	host.char_advance = measure_char_advance(&host.text, host.font_size)
+	hw_interface.begin_frame(&host.scene, {width, height}, COLOR_BACKGROUND)
+	host.char_advance = measure_char_advance(&host.scene, host.font_size)
 	metrics := View_Metrics{width = width, height = height, char_advance = host.char_advance, row_height = host.row_height}
-	view_draw(&host.list, &host.text, metrics, host_view_state(), host.font_size)
-	coretext.flush(&host.text)
-	if !metal.encode_to_drawable(&host.renderer, rawptr(command_buffer), rawptr(texture), &host.list, {width, height}, scale, COLOR_BACKGROUND) {
+	view_draw(&host.scene, metrics, host_view_state(), host.font_size)
+	_ = hw_interface.end_frame(&host.scene)
+
+	pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	color_attachment := pass->colorAttachments()->object(0)
+	color_attachment->setTexture(texture)
+	color_attachment->setLoadAction(.Clear)
+	color_attachment->setStoreAction(.Store)
+	color_attachment->setClearColor({f64(COLOR_BACKGROUND.r), f64(COLOR_BACKGROUND.g), f64(COLOR_BACKGROUND.b), f64(COLOR_BACKGROUND.a)})
+	encoder := command_buffer->renderCommandEncoderWithDescriptor(pass)
+	if encoder == nil {return}
+	drawable_size := host.layer->drawableSize()
+	target_px := [2]uint{max(1, uint(math.round(f64(drawable_size.width)))), max(1, uint(math.round(f64(drawable_size.height))))}
+	if !hw_interface.encode(&host.renderer, &host.scene, encoder, scale, target_pixels = target_px) {
 		devlog.failed(devlog.global(), {feature = "presentation", operation = "frame"}, {reason = "Metal rendering failed", severity = .Critical})
+		encoder->endEncoding()
 		return
 	}
+	encoder->endEncoding()
 	command_buffer->presentDrawable((^MTL.Drawable)(drawable))
 	command_buffer->commit()
 }
 
-host_pointer_from_event :: proc(event: ^NS.Event) -> ui.Vec2 {
-	point := host.view->convertPointFromView(event->locationInWindow(), nil)
+host_pointer_from_event :: proc(event: ^AK.Event) -> hw_interface.Point {
+	point := host.view->convertPoint_fromView(event->locationInWindow(), nil)
 	return {f32(point.x), host.view_height-f32(point.y)}
 }
 
-host_update_hover :: proc(point: ui.Vec2) {
+host_update_hover :: proc(point: hw_interface.Point) {
 	if host.view_width < 1 || host.view_height < 1 {return}
 	metrics := View_Metrics{width = host.view_width, height = host.view_height, char_advance = host.char_advance, row_height = host.row_height}
 	control := -1
@@ -420,15 +430,17 @@ host_build_menu :: proc() {
 	ns_item :: proc() -> ^NS.Object {return intrinsics.objc_send(^NS.Object, cast(^NS.Object)intrinsics.objc_find_class("NSMenuItem"), "new")}
 	menubar := ns_menu()
 	app_item := ns_item()
-	app_menu := NS.Menu_initWithTitle(NS.Menu_alloc(), host_nsstring("hw_diagnostics"))
-	add :: proc(menu: ^NS.Menu, title: string, selector: cstring, key: string, target: ^NS.Object) {
-		item := intrinsics.objc_send(^NS.Object, menu, "addItemWithTitle:action:keyEquivalent:", host_nsstring(title), NS.sel_registerName(selector), host_nsstring(key))
+	app_menu := ns_menu()
+	intrinsics.objc_send(nil, app_menu, "initWithTitle:", host_nsstring("hw_diagnostics"))
+	add :: proc(menu: ^NS.Object, title: string, selector: cstring, key: string, target: ^NS.Object) {
+		item := intrinsics.objc_send(^NS.Object, menu, "addItemWithTitle:action:keyEquivalent:", host_nsstring(title), sel_registerName(selector), host_nsstring(key))
 		if target != nil {intrinsics.objc_send(nil, item, "setTarget:", target)}
 	}
 	add(app_menu, "About hw_diagnostics", "orderFrontStandardAboutPanel:", "", nil)
 	add(app_menu, "Check for Updates…", "diagnosticsCheckForUpdates:", "", (^NS.Object)(host.delegate))
 	add(app_menu, "Settings…", "diagnosticsOpenSettings:", ",", (^NS.Object)(host.delegate))
-	intrinsics.objc_send(nil, app_menu, "addItem:", NS.MenuItem_separatorItem())
+	separator := intrinsics.objc_send(^NS.Object, cast(^NS.Object)intrinsics.objc_find_class("NSMenuItem"), "separatorItem")
+	intrinsics.objc_send(nil, app_menu, "addItem:", separator)
 	add(app_menu, "Hide hw_diagnostics", "hide:", "h", nil)
 	add(app_menu, "Quit hw_diagnostics", "terminate:", "q", nil)
 	intrinsics.objc_send(nil, app_item, "setSubmenu:", app_menu)
@@ -484,13 +496,13 @@ host_update_ready :: proc "c" (self: NS.id, cmd: NS.SEL, object: NS.id) {
 host_on_frame :: proc "c" (self: NS.id, cmd: NS.SEL, timer: NS.id) {
 	context = runtime.default_context()
 	if host.frames_pending <= 0 {
-		macos.display_link_set_paused(&host.display_link, true)
+		hw_interface.display_link_set_paused(&host.display_link, true)
 		return
 	}
 	host.frames_pending -= 1
 	host_render()
 	free_all(context.temp_allocator)
-	if host.frames_pending <= 0 {macos.display_link_set_paused(&host.display_link, true)}
+	if host.frames_pending <= 0 {hw_interface.display_link_set_paused(&host.display_link, true)}
 }
 
 host_surface_changed :: proc "c" (self: NS.id, cmd: NS.SEL, notification: ^NS.Notification) {
@@ -500,9 +512,9 @@ host_surface_changed :: proc "c" (self: NS.id, cmd: NS.SEL, notification: ^NS.No
 
 host_accepts_first :: proc "c" (self: NS.id, cmd: NS.SEL) -> bool {return true}
 
-host_should_terminate :: proc "c" (self: NS.id, cmd: NS.SEL, sender: ^NS.Application) -> bool {return true}
+host_should_terminate :: proc "c" (self: NS.id, cmd: NS.SEL, sender: ^AK.Application) -> bool {return true}
 
-host_mouse_down :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^NS.Event) {
+host_mouse_down :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	if host.view_width < 1 || host.view_height < 1 {return}
 	point := host_pointer_from_event(event)
@@ -536,12 +548,12 @@ host_mouse_down :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^NS.Event) {
 	}
 }
 
-host_mouse_moved :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^NS.Event) {
+host_mouse_moved :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	host_update_hover(host_pointer_from_event(event))
 }
 
-host_key_down :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^NS.Event) {
+host_key_down :: proc "c" (self: NS.id, cmd: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	command := .Command in event->modifierFlags()
 	key := uint(event->keyCode())

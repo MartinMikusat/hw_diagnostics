@@ -6,13 +6,18 @@ python3 "$ODIN_LIBS/hw_odin_devlog/scripts/lint_devlog.py" "$ROOT"
 BUILD="$ROOT/build"
 mkdir -p "$BUILD"
 python3 "$ROOT/scripts/check_dependencies.py" debug
-# The app embeds this precompiled shader library (shaders.odin).
-sh "$ODIN_LIBS/hw_odin_ui_framework/scripts/build-metallib.sh" "$BUILD/ui.metallib"
+# Embed the precompiled hw_interface shader library (shaders.odin).
+UI_METAL="$ROOT/../hw_interface/hw_interface/ui.metal"
+if [ ! -s "$BUILD/ui.metallib" ] || [ "$UI_METAL" -nt "$BUILD/ui.metallib" ]; then
+  xcrun -sdk macosx metal -c "$UI_METAL" -o "$BUILD/ui.air"
+  xcrun -sdk macosx metallib "$BUILD/ui.air" -o "$BUILD/ui.metallib"
+  rm -f "$BUILD/ui.air"
+fi
 cd "$BUILD"
 python3 "$ROOT/scripts/test_host_control_lint.py" "$ROOT"
 hw-odin test "$ROOT" -vet \
   -collection:devlog="$ODIN_LIBS/hw_odin_devlog" \
-  -collection:ui_framework="$ODIN_LIBS/hw_odin_ui_framework" \
+  -collection:hw_interface="$ROOT/../hw_interface/hw_interface" \
   -collection:native_update="$ODIN_LIBS/hw_odin_native_update" \
   -collection:diagnostics="$ODIN_LIBS/hw_odin_diagnostics" \
   -define:ODIN_TEST_THREADS=1 \
