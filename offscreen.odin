@@ -9,7 +9,7 @@ import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import devlog "devlog:."
 import diag "diagnostics:."
-import "hw_interface:."
+import hw_interface "hw_interface:."
 
 write_ppm :: proc(path: string, pixels: []u8, width, height: int) -> bool {
 	file, create_error := os.create(path)

@@ -11,7 +11,7 @@ import MTL "vendor:darwin/Metal"
 import QC "vendor:darwin/QuartzCore"
 import devlog "devlog:."
 import diag "diagnostics:."
-import "hw_interface:."
+import hw_interface "hw_interface:."
 
 WINDOW_WIDTH :: NS.Float(720)
 WINDOW_HEIGHT :: NS.Float(480)

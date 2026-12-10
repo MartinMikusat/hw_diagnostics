@@ -2,7 +2,7 @@ package hw_diagnostics
 
 import "core:fmt"
 import diag "diagnostics:."
-import "hw_interface:."
+import hw_interface "hw_interface:."
 
 SETTINGS_LABEL :: "[Settings]"
 COLLECT_LABEL :: "[Collect report]"

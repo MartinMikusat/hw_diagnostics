@@ -1,6 +1,6 @@
 package hw_diagnostics
 
-import "hw_interface:."
+import hw_interface "hw_interface:."
 
 DEFAULT_FONT_SIZE :: 14
 FONT_SIZE_MIN :: 12
