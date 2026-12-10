@@ -7,7 +7,6 @@
   "collections": [
     { "name": "devlog", "path": "/Users/martin/projects/odin_libraries/hw_odin_devlog" },
     { "name": "hw_interface", "path": "/Users/martin/projects/hw_interface/hw_interface" },
-    { "name": "components", "path": "/Users/martin/projects/odin_libraries/hw_odin_ui_components" },
     { "name": "native_update", "path": "/Users/martin/projects/odin_libraries/hw_odin_native_update" }
   ],
   "profiles": [
