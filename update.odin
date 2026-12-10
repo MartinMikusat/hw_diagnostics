@@ -115,7 +115,7 @@ update_notify :: proc() {
 }
 
 update_worker :: proc(_: ^thread.Thread) {
-	context = runtime.default_context()
+	context = devlog.callback_context()
 	site := devlog.Site{feature = "updater", operation = "check"}
 	for !update_cancelled() {
 		manual := intrinsics.atomic_exchange(&updater.check_requested, false)
